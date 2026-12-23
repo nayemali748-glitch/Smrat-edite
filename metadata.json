@@ -1,0 +1,6 @@
+{
+  "name": "Smart Edit",
+  "description": "Precision document editor with AI-powered original font detection, Bengali & multilingual typography matching, and pixel-accurate text reconstruction.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

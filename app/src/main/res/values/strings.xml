@@ -1,0 +1,24 @@
+<resources>
+    <string name="app_name">Smart Edit</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_upload_image">Upload image document</string>
+    <string name="cd_import_pdf">Import PDF document</string>
+    <string name="cd_import_font">Import custom font file</string>
+    <string name="cd_toggle_boxes">Toggle text region boundaries</string>
+    <string name="cd_compare_original">Compare with original document</string>
+    <string name="cd_undo">Undo last change</string>
+    <string name="cd_export">Export reconstructed document</string>
+    <string name="cd_share">Share reconstructed document</string>
+    <string name="cd_zoom_in">Zoom in</string>
+    <string name="cd_zoom_out">Zoom out</string>
+    <string name="cd_reset_zoom">Reset zoom</string>
+    <string name="cd_hero_banner">Smart Edit typography calipers and optical loupe</string>
+    <string name="cd_font_inspect_illustration">Optical loupe inspecting multilingual typography baseline</string>
+    <string name="cd_delete_font">Remove custom font</string>
+    <string name="cd_toggle_guides">Toggle baseline guides</string>
+    <string name="ai_placeholder_notice">AI service unavailable — Configure GEMINI_API_KEY in AI Studio Secrets (or connect a backend proxy) to enable Layer 2 Gemini multimodal font classification. Layer 1 local pixel sampling and PDF font inspection remain active.</string>
+    <string name="raster_honesty_notice">Exact original font files cannot be guaranteed from raster images. Closest visual substitute is recommended unless an embedded PDF font or user font file is provided.</string>
+    <string name="nav_studio">Studio</string>
+    <string name="nav_fonts">Fonts</string>
+    <string name="nav_report">Report</string>
+</resources>
