@@ -1,0 +1,13 @@
+{
+  "name": "smart-edit-proxy-vercel",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "test": "node --test proxy/server.test.mjs",
+    "start": "node proxy/server.mjs"
+  }
+}

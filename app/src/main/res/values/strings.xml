@@ -16,7 +16,7 @@
     <string name="cd_font_inspect_illustration">Optical loupe inspecting multilingual typography baseline</string>
     <string name="cd_delete_font">Remove custom font</string>
     <string name="cd_toggle_guides">Toggle baseline guides</string>
-    <string name="ai_placeholder_notice">AI service unavailable — Configure GEMINI_API_KEY in AI Studio Secrets (or connect a backend proxy) to enable Layer 2 Gemini multimodal font classification. Layer 1 local pixel sampling and PDF font inspection remain active.</string>
+    <string name="ai_placeholder_notice">AI service unavailable — Connect to the secure Smart Edit HTTPS proxy with a session token to enable Layer 2 Gemini multimodal font classification. No API keys are stored in this app; Layer 1 local pixel sampling and PDF font inspection remain active.</string>
     <string name="raster_honesty_notice">Exact original font files cannot be guaranteed from raster images. Closest visual substitute is recommended unless an embedded PDF font or user font file is provided.</string>
     <string name="nav_studio">Studio</string>
     <string name="nav_fonts">Fonts</string>

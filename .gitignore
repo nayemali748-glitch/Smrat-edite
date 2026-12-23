@@ -15,5 +15,8 @@
 .cxx
 local.properties
 .env
+proxy/.env
+*.jks
+*.keystore
 debug.keystore
 .android-preview/

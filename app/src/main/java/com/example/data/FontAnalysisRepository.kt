@@ -39,11 +39,11 @@ interface FontAnalysisRepository {
 
 class LocalHeuristicFontAnalysisRepository : FontAnalysisRepository {
     override val isCloudAiEnabled: Boolean
-        get() = GeminiMultimodalFontAnalyzer.isApiKeyConfigured()
+        get() = GeminiMultimodalFontAnalyzer.isProxyConfigured()
 
     override val engineStatusLabel: String
         get() = if (isCloudAiEnabled) {
-            "Layer 1 Local + Layer 2 Gemini Multimodal Ready"
+            "Layer 1 Local + Layer 2 Secure Gemini Proxy Ready"
         } else {
             "AI service unavailable — Layer 1 Local Pixel & PDF Engine active"
         }
@@ -127,9 +127,9 @@ class LocalHeuristicFontAnalysisRepository : FontAnalysisRepository {
                 },
                 aiVerified = false,
                 aiStatusMessage = if (isCloudAiEnabled) {
-                    "Layer 2 Gemini AI ready — tap Analyze Region for multimodal classification."
+                    "Secure Gemini proxy connected — tap Analyze Region for multimodal classification."
                 } else {
-                    "AI service unavailable: configure GEMINI_API_KEY in AI Studio Secrets."
+                    "AI service unavailable: connect the secure Smart Edit HTTPS proxy and session token."
                 },
                 alternatives = LocalFontCatalog.recommendedAlternatives(
                     primaryId = profile.id,

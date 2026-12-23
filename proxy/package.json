@@ -1,0 +1,14 @@
+{
+  "name": "smart-edit-gemini-proxy",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-dependency hardened server-side proxy for Smart Edit Gemini 2.5 Flash multimodal font analysis.",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test server.test.mjs"
+  }
+}

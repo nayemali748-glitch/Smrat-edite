@@ -720,7 +720,7 @@ object SampleDocumentGenerator {
         val bnMetrics = LocalFontCatalog.analyzeBengaliMetrics(text, strokePx)
         val defaultRationale = when (tier) {
             MatchTier.VERIFIED_ORIGINAL -> "Identified from embedded PDF font dictionary and matched directly to local font file."
-            MatchTier.PROBABLE_MATCH -> "Sample heuristic match based on script, stroke contrast, and baseline metrics. Enable Firebase AI Logic for multimodal Gemini analysis."
+            MatchTier.PROBABLE_MATCH -> "Sample heuristic match based on script, stroke contrast, and baseline metrics. Connect the secure Smart Edit proxy for multimodal Gemini analysis."
             MatchTier.CLOSEST_SUBSTITUTE -> "Raster scan with no embedded font stream. Closest compatible substitute chosen — exact original font cannot be guaranteed."
         }
         val report = FontMatchReport(

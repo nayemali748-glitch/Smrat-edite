@@ -1,0 +1,13 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "version": 2,
+  "framework": null,
+  "outputDirectory": "public",
+  "installCommand": "echo 'No dependencies required'",
+  "buildCommand": "echo 'Smart Edit proxy serverless build ready'",
+  "rewrites": [
+    { "source": "/health", "destination": "/api/index.mjs?__path=/health" },
+    { "source": "/v1/auth/session", "destination": "/api/index.mjs?__path=/v1/auth/session" },
+    { "source": "/v1/font-analysis", "destination": "/api/index.mjs?__path=/v1/font-analysis" }
+  ]
+}

@@ -17,9 +17,11 @@ import com.example.data.FontCategory
 import com.example.data.FontFileParser
 import com.example.data.FontProfile
 import com.example.data.FontStyleVariant
+import com.example.data.GeminiMultimodalFontAnalyzer
 import com.example.data.LocalFontCatalog
 import com.example.data.LocalHeuristicFontAnalysisRepository
 import com.example.data.PdfFontInspector
+import com.example.data.ProxySessionConfig
 import com.example.data.SavedProjectEntity
 import com.example.data.ScriptType
 import com.example.data.SmartEditDatabase
@@ -70,7 +72,8 @@ data class ActiveEditorState(
     val showEditSheet: Boolean = false,
     val showLivePreviewScreen: Boolean = false,
     val isInEditor: Boolean = false,
-    val isAiAnalyzingRegion: Boolean = false
+    val isAiAnalyzingRegion: Boolean = false,
+    val proxyConfigured: Boolean = false
 ) {
     val selectedRegion: TextRegion?
         get() = project?.regions?.firstOrNull { it.id == selectedRegionId }
@@ -550,6 +553,27 @@ class SmartEditViewModel(application: Application) : AndroidViewModel(applicatio
             )
         }
         _events.tryEmit("Resampled original ink & background colors.")
+    }
+
+    fun configureProxySession(proxyUrl: String, bearerToken: String) {
+        val validUrl = GeminiMultimodalFontAnalyzer.validateProxyBaseUrl(proxyUrl, com.example.BuildConfig.DEBUG)
+        if (validUrl == null) {
+            _events.tryEmit("Enter a valid HTTPS proxy URL (HTTP loopback allowed only in debug builds).")
+            return
+        }
+        if (bearerToken.trim().isEmpty()) {
+            _events.tryEmit("Enter a short-lived bearer session token from your proxy server.")
+            return
+        }
+        ProxySessionConfig.configure(validUrl, bearerToken)
+        _editor.update { it.copy(proxyConfigured = true) }
+        _events.tryEmit("Secure server proxy configured in memory for this session.")
+    }
+
+    fun clearProxySession() {
+        ProxySessionConfig.clear()
+        _editor.update { it.copy(proxyConfigured = GeminiMultimodalFontAnalyzer.isProxyConfigured()) }
+        _events.tryEmit("Proxy session token cleared from memory.")
     }
 
     fun analyzeSelectedRegionWithAi() {

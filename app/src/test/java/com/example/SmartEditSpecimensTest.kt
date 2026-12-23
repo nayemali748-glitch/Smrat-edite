@@ -11,18 +11,23 @@ import com.example.data.LocalFontCatalog
 import com.example.data.LocalHeuristicFontAnalysisRepository
 import com.example.data.MatchTier
 import com.example.data.PdfFontInspector
+import com.example.data.ProxySessionConfig
 import com.example.data.ScriptType
 import com.example.engine.DocumentRenderer
 import com.example.engine.SampleDocumentGenerator
+import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.net.InetSocketAddress
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -30,6 +35,11 @@ class SmartEditSpecimensTest {
 
     private val context: Context
         get() = ApplicationProvider.getApplicationContext()
+
+    @After
+    fun tearDown() {
+        ProxySessionConfig.clear()
+    }
 
     @Test
     fun `specimen 1 - WBSEDCL receipt preserves monospaced embedded font`() {
@@ -47,9 +57,10 @@ class SmartEditSpecimensTest {
         val (project, bmp) = SampleDocumentGenerator.generate(context, 2)
         assertTrue(project.regions.any { it.scriptType == ScriptType.BENGALI || it.scriptType == ScriptType.MIXED })
         val bodyRegion = project.regions.first { it.id == "bn_gov_body" }
-        assertNotNull(bodyRegion.matchReport.bengaliMetrics)
-        assertTrue(bodyRegion.matchReport.bengaliMetrics!!.conjunctIntegrity.contains("যুক্তাক্ষর"))
-        assertTrue(bodyRegion.matchReport.bengaliMetrics!!.vowelSignsDetected.isNotEmpty())
+        val metrics = bodyRegion.matchReport.bengaliMetrics
+        assertNotNull(metrics)
+        assertTrue(metrics!!.conjunctIntegrity.contains("যুক্তাক্ষর"))
+        assertTrue(metrics.vowelSignsDetected.isNotEmpty())
         verifyNonDestructiveSingleRegionEdit(bmp, bodyRegion.id, project.regions, "পশ্চিমবঙ্গ সরকার সংশোধিত")
     }
 
@@ -102,9 +113,13 @@ class SmartEditSpecimensTest {
     }
 
     @Test
-    fun `layer 2 Gemini fallback truthfully reports AI service unavailable without fake fonts`() = runBlocking {
-        assertFalse(GeminiMultimodalFontAnalyzer.isApiKeyConfigured(""))
-        assertFalse(GeminiMultimodalFontAnalyzer.isApiKeyConfigured("MY_GEMINI_API_KEY"))
+    fun `layer 2 proxy fallback truthfully reports AI service unavailable without fake fonts`() = runBlocking {
+        assertFalse(GeminiMultimodalFontAnalyzer.isProxyConfigured(proxyUrl = "", bearerToken = ""))
+        assertFalse(GeminiMultimodalFontAnalyzer.isProxyConfigured(proxyUrl = "https://proxy.example.com", bearerToken = ""))
+        assertNull(GeminiMultimodalFontAnalyzer.validateProxyBaseUrl("http://proxy.example.com", allowDebugLoopback = false))
+        assertNull(GeminiMultimodalFontAnalyzer.validateProxyBaseUrl("http://127.0.0.1:8080", allowDebugLoopback = false))
+        assertNotNull(GeminiMultimodalFontAnalyzer.validateProxyBaseUrl("https://proxy.example.com", allowDebugLoopback = false))
+        assertNotNull(GeminiMultimodalFontAnalyzer.validateProxyBaseUrl("http://127.0.0.1:8080", allowDebugLoopback = true))
 
         val (project, bmp) = SampleDocumentGenerator.generate(context, 2)
         val region = project.regions.first()
@@ -115,7 +130,9 @@ class SmartEditSpecimensTest {
             region = region,
             embeddedPdfFonts = project.embeddedPdfFonts,
             availableFonts = LocalFontCatalog.bundledFonts,
-            apiKey = "MY_GEMINI_API_KEY"
+            proxyUrl = "",
+            bearerToken = "",
+            allowDebugLoopback = false
         )
         assertTrue(rawResult is GeminiFontResult.Unavailable)
         val unavailable = rawResult as GeminiFontResult.Unavailable
@@ -132,6 +149,78 @@ class SmartEditSpecimensTest {
         assertEquals(region.matchReport.confidencePercent, fallbackReport.confidencePercent)
         assertFalse(fallbackReport.aiVerified)
         assertTrue(fallbackReport.aiStatusMessage?.contains("AI service unavailable", ignoreCase = true) == true)
+    }
+
+    @Test
+    fun `layer 2 proxy round-trip authenticates and redacts sensitive tokens`() = runBlocking {
+        val testToken = "test-session-token-987654"
+        var capturedAuth: String? = null
+        var capturedPath: String? = null
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/v1/font-analysis") { exchange ->
+            capturedAuth = exchange.requestHeaders.getFirst("Authorization")
+            capturedPath = exchange.requestURI.path
+            val body = """
+                {
+                  "model": "gemini-2.5-flash",
+                  "analysis": {
+                    "detectedFontName": "Noto Serif Bengali",
+                    "matchedLocalFontId": "noto_serif_bengali",
+                    "tier": "VERIFIED_ORIGINAL",
+                    "style": "BOLD",
+                    "script": "BENGALI",
+                    "sizeEstimatePt": 18.0,
+                    "weightNumeric": 700,
+                    "confidencePercent": 96,
+                    "isMonospace": false,
+                    "estimatedStrokePx": 2.4,
+                    "charSpacingEm": 0.01,
+                    "lineHeightMult": 1.3,
+                    "rationale": "Proxy returned Bengali serif estimate.",
+                    "bengaliNotes": "Intact মাত্রা and যুক্তাক্ষর.",
+                    "alternatives": []
+                  }
+                }
+            """.trimIndent().toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.start()
+
+        try {
+            val (project, bmp) = SampleDocumentGenerator.generate(context, 3) // scanned PDF, no embedded fonts
+            val region = project.regions.first()
+            val crop = Bitmap.createBitmap(bmp, 0, 0, 120, 60)
+
+            val result = GeminiMultimodalFontAnalyzer.analyzeRegionCrop(
+                cropBitmap = crop,
+                region = region,
+                embeddedPdfFonts = project.embeddedPdfFonts,
+                availableFonts = LocalFontCatalog.bundledFonts,
+                proxyUrl = "http://127.0.0.1:${server.address.port}",
+                bearerToken = testToken,
+                allowDebugLoopback = true
+            )
+            assertEquals("/v1/font-analysis", capturedPath)
+            assertEquals("Bearer $testToken", capturedAuth)
+            assertTrue(result is GeminiFontResult.Success)
+            val success = result as GeminiFontResult.Success
+            // Defense-in-depth: raster scan without embedded stream MUST downgrade to CLOSEST_SUBSTITUTE
+            assertEquals(MatchTier.CLOSEST_SUBSTITUTE, success.tier)
+            assertEquals(74, success.confidencePercent)
+            assertEquals("noto_serif_bengali", success.matchedLocalFontId)
+
+            val scrubbed = GeminiMultimodalFontAnalyzer.redactSensitive(
+                "Error with AIzaSyFAKE_KEY_12345678901234567890 and Bearer $testToken",
+                bearerToken = testToken
+            )
+            assertFalse(scrubbed.contains("AIzaSy"))
+            assertFalse(scrubbed.contains(testToken))
+        } finally {
+            server.stop(0)
+        }
     }
 
     @Test

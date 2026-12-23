@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -35,11 +36,16 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,12 +54,14 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.FontProfile
 import com.example.data.LocalFontCatalog
 import com.example.data.MatchTier
+import com.example.data.ProxySessionConfig
 import com.example.data.TextRegion
 import com.example.ui.components.AiPlaceholderNoticeBanner
 import com.example.ui.components.ColorSwatchPill
@@ -70,7 +78,10 @@ fun FontReportSheet(
     originalCrop: Bitmap?,
     customFonts: List<FontProfile>,
     isAiAnalyzing: Boolean = false,
+    proxyConfigured: Boolean = false,
     onRunAiAnalysis: () -> Unit = {},
+    onConfigureProxy: (proxyUrl: String, bearerToken: String) -> Unit = { _, _ -> },
+    onClearProxy: () -> Unit = {},
     onDismiss: () -> Unit,
     onSelectAlternativeFont: (String) -> Unit,
     onOpenEditor: () -> Unit,
@@ -80,6 +91,7 @@ fun FontReportSheet(
     val report = region.matchReport
     val palette = LocalSmartEditColors.current
     val activeProfile = LocalFontCatalog.resolveProfile(region.selectedFontId, customFonts)
+    var showProxyDialog by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -197,6 +209,21 @@ fun FontReportSheet(
                     Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(if (report.aiVerified) "Re-analyze with Gemini AI" else "Analyze Region with Gemini AI")
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(
+                    onClick = { showProxyDialog = true },
+                    modifier = Modifier.testTag("configure_proxy_button")
+                ) {
+                    Text(
+                        if (proxyConfigured) "Server Proxy Connected • Manage" else "Configure Server Proxy",
+                        style = MaterialTheme.typography.labelMedium
+                    )
                 }
             }
 
@@ -390,6 +417,67 @@ fun FontReportSheet(
                 }
             }
         }
+    }
+
+    if (showProxyDialog) {
+        var urlInput by remember { mutableStateOf(ProxySessionConfig.effectiveProxyUrl()) }
+        var tokenInput by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showProxyDialog = false },
+            title = { Text("Secure Server Proxy") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Enter your deployed HTTPS Smart Edit proxy URL and a short-lived bearer token. Values stay strictly in memory and are never saved in the APK.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = urlInput,
+                        onValueChange = { urlInput = it },
+                        label = { Text("Proxy HTTPS URL") },
+                        placeholder = { Text("https://smart-edit-proxy.example.com") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = tokenInput,
+                        onValueChange = { tokenInput = it },
+                        label = { Text("Bearer Session Token") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onConfigureProxy(urlInput, tokenInput)
+                        showProxyDialog = false
+                    }
+                ) {
+                    Text("Save Session")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (proxyConfigured) {
+                        TextButton(
+                            onClick = {
+                                onClearProxy()
+                                showProxyDialog = false
+                            }
+                        ) {
+                            Text("Clear")
+                        }
+                    }
+                    TextButton(onClick = { showProxyDialog = false }) {
+                        Text("Cancel")
+                    }
+                }
+            }
+        )
     }
 }
 

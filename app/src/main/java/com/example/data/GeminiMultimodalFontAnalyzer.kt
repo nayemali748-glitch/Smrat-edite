@@ -12,7 +12,9 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.net.URI
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 sealed interface GeminiFontResult {
     data class Success(
@@ -37,28 +39,93 @@ sealed interface GeminiFontResult {
 }
 
 /**
- * Layer 2: Real Gemini Multimodal REST analyzer for cropped document regions.
+ * In-memory runtime session configuration for the secure Smart Edit server-side proxy.
  *
- * Reads `BuildConfig.GEMINI_API_KEY` injected via the Secrets Gradle Plugin (`.env` / AI Studio Secrets).
- * Never hardcodes credentials and never fabricates font names or confidence scores when unavailable.
+ * SECURITY:
+ * - No API keys or bearer tokens are ever packaged in the APK or written to disk.
+ * - The bearer token lives strictly in process memory and can be cleared at any time.
+ */
+object ProxySessionConfig {
+    private val runtimeProxyUrl = AtomicReference("")
+    private val runtimeBearerToken = AtomicReference("")
+
+    fun configure(proxyUrl: String, bearerToken: String) {
+        runtimeProxyUrl.set(proxyUrl.trim().trimEnd('/'))
+        runtimeBearerToken.set(bearerToken.trim())
+    }
+
+    fun clear() {
+        runtimeProxyUrl.set("")
+        runtimeBearerToken.set("")
+    }
+
+    fun effectiveProxyUrl(): String {
+        val override = runtimeProxyUrl.get()
+        if (override.isNotBlank()) return override
+        return BuildConfig.SMART_EDIT_PROXY_URL.trim().trimEnd('/')
+    }
+
+    fun effectiveBearerToken(): String = runtimeBearerToken.get()
+}
+
+/**
+ * Layer 2: Multimodal font classification client backed strictly by the Smart Edit server-side proxy.
+ *
+ * SECURITY:
+ * - Contains ZERO Gemini API keys, headers, or direct Google AI endpoints.
+ * - Enforces HTTPS transport in release builds (loopback HTTP allowed only in debug builds).
+ * - Redacts tokens/key-like substrings from all surfaced error messages.
+ * - Never fabricates font names or confidence scores when the proxy is unreachable or unauthenticated.
  */
 object GeminiMultimodalFontAnalyzer {
-    private const val MODEL_ID = "gemini-2.5-flash"
-    private const val ENDPOINT =
-        "https://generativelanguage.googleapis.com/v1beta/models/$MODEL_ID:generateContent"
-    private const val PLACEHOLDER_KEY = "MY_GEMINI_API_KEY"
+    private const val ANALYSIS_PATH = "/v1/font-analysis"
+    private val LOOPBACK_HOSTS = setOf("127.0.0.1", "localhost", "10.0.2.2")
+    private val KEY_PATTERN = Regex("AIza[0-9A-Za-z\\-_]{20,}")
+    private val BEARER_PATTERN = Regex("Bearer\\s+[A-Za-z0-9\\-._~+/]+=*", RegexOption.IGNORE_CASE)
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(35, TimeUnit.SECONDS)
             .writeTimeout(20, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 
-    fun isApiKeyConfigured(key: String = BuildConfig.GEMINI_API_KEY): Boolean {
-        val trimmed = key.trim()
-        return trimmed.isNotBlank() && trimmed != PLACEHOLDER_KEY && !trimmed.startsWith("YOUR_")
+    fun isProxyConfigured(
+        proxyUrl: String = ProxySessionConfig.effectiveProxyUrl(),
+        bearerToken: String = ProxySessionConfig.effectiveBearerToken(),
+        allowDebugLoopback: Boolean = BuildConfig.DEBUG
+    ): Boolean {
+        return validateProxyBaseUrl(proxyUrl, allowDebugLoopback) != null && bearerToken.trim().isNotEmpty()
+    }
+
+    internal fun validateProxyBaseUrl(rawUrl: String, allowDebugLoopback: Boolean): String? {
+        val trimmed = rawUrl.trim().trimEnd('/')
+        if (trimmed.isEmpty()) return null
+        val uri = try {
+            URI(trimmed)
+        } catch (_: Exception) {
+            return null
+        }
+        val scheme = uri.scheme?.lowercase() ?: return null
+        val host = uri.host?.lowercase() ?: return null
+        if (uri.userInfo != null) return null
+
+        val schemeAllowed = scheme == "https" ||
+            (allowDebugLoopback && scheme == "http" && host in LOOPBACK_HOSTS)
+        return if (schemeAllowed) trimmed else null
+    }
+
+    internal fun redactSensitive(message: String?, bearerToken: String = ""): String {
+        var out = message.orEmpty()
+        if (bearerToken.length >= 6) {
+            out = out.replace(bearerToken, "[REDACTED]")
+        }
+        out = out.replace(KEY_PATTERN, "[REDACTED]")
+        out = out.replace(BEARER_PATTERN, "Bearer [REDACTED]")
+        return out.take(220)
     }
 
     suspend fun analyzeRegionCrop(
@@ -66,132 +133,76 @@ object GeminiMultimodalFontAnalyzer {
         region: TextRegion,
         embeddedPdfFonts: List<EmbeddedPdfFontInfo>,
         availableFonts: List<FontProfile>,
-        apiKey: String = BuildConfig.GEMINI_API_KEY
+        proxyUrl: String = ProxySessionConfig.effectiveProxyUrl(),
+        bearerToken: String = ProxySessionConfig.effectiveBearerToken(),
+        allowDebugLoopback: Boolean = BuildConfig.DEBUG
     ): GeminiFontResult = withContext(Dispatchers.IO) {
-        if (!isApiKeyConfigured(apiKey)) {
+        val safeBaseUrl = validateProxyBaseUrl(proxyUrl, allowDebugLoopback)
+        if (safeBaseUrl == null) {
+            val message = if (proxyUrl.isBlank()) {
+                "AI service unavailable: secure server proxy URL is not configured."
+            } else {
+                "AI service unavailable: proxy URL must use HTTPS."
+            }
+            return@withContext GeminiFontResult.Unavailable(message)
+        }
+
+        val token = bearerToken.trim()
+        if (token.isEmpty()) {
             return@withContext GeminiFontResult.Unavailable(
-                "AI service unavailable: GEMINI_API_KEY is not configured in AI Studio Secrets."
+                "AI service unavailable: sign in or enter a short-lived proxy session token."
             )
         }
 
         try {
             val base64Jpeg = encodeBitmapAsJpegBase64(cropBitmap)
-            val fontListSummary = availableFonts.joinToString("\n") { f ->
-                "- id=\"${f.id}\" name=\"${f.displayName}\" category=${f.category.label} mono=${f.isMonospace} scripts=${f.supportedScripts.joinToString(",")}"
+            val embeddedArray = JSONArray().apply {
+                embeddedPdfFonts.take(24).forEach { f ->
+                    put(
+                        JSONObject().apply {
+                            put("baseFontName", f.baseFontName.take(80))
+                            put("isEmbeddedStream", f.isEmbeddedStream)
+                        }
+                    )
+                }
             }
-            val embeddedSummary = if (embeddedPdfFonts.isNotEmpty()) {
-                embeddedPdfFonts.joinToString(", ") { "${it.baseFontName} (embedded=${it.isEmbeddedStream})" }
-            } else {
-                "None (raster image / scan)"
-            }
-
-            val promptText = """
-                You are a precision typography forensics expert analyzing ONE cropped text region from a document.
-                Inspect the ACTUAL visible letterforms, strokes, serifs, x-height, spacing, baseline, alignment, and script.
-
-                Local Layer 1 measurements (for reference):
-                - Region label: ${region.sectionLabel}
-                - Sampled text hint: "${region.currentText.ifBlank { region.originalText }.take(180)}"
-                - Sampled ink hex: ${region.matchReport.sampledInkHex}
-                - Sampled background hex: ${region.matchReport.sampledBgHex}
-                - Estimated stroke thickness px: ${"%.2f".format(region.matchReport.estimatedStrokePx)}
-                - Embedded PDF font dictionaries found in file: $embeddedSummary
-
-                Special script checks:
-                - For Bengali (বাংলা): inspect top মাত্রা/headline continuity, কার vowel signs, ফলা subscripts, যুক্তাক্ষর conjunct shapes, Bengali numerals (০-৯), and serif vs sans terminals.
-                - For Hindi (हिन्दी): inspect Devanagari shirorekha headline, matras, and numeral style.
-                - For English receipts/tabular text: check whether character advance widths are strictly monospaced.
-
-                Strict honesty rules:
-                - NEVER return tier "VERIFIED_ORIGINAL" from a raster image alone. Use "VERIFIED_ORIGINAL" ONLY if an embedded PDF font dictionary above explicitly verifies it.
-                - Use "PROBABLE_MATCH" only when letterform evidence clearly supports a likely font family.
-                - Use "CLOSEST_SUBSTITUTE" when only visual similarity is possible or image quality is low.
-                - Do not invent fictional font names. If uncertain, state the visual classification honestly (e.g., "Uncommon Bengali Serif — Visual Estimate").
-                - Confidence (0-100) must reflect actual visual certainty.
-
-                Choose matchedLocalFontId and alternatives ONLY from this exact installed/custom font catalog:
-                $fontListSummary
-            """.trimIndent()
-
-            val responseSchema = JSONObject().apply {
-                put("type", "OBJECT")
-                put("properties", JSONObject().apply {
-                    put("detectedFontName", JSONObject().put("type", "STRING"))
-                    put("matchedLocalFontId", JSONObject().put("type", "STRING"))
-                    put("tier", JSONObject().put("type", "STRING").put("enum", JSONArray().apply {
-                        put("VERIFIED_ORIGINAL")
-                        put("PROBABLE_MATCH")
-                        put("CLOSEST_SUBSTITUTE")
-                    }))
-                    put("style", JSONObject().put("type", "STRING").put("enum", JSONArray().apply {
-                        put("REGULAR")
-                        put("BOLD")
-                        put("ITALIC")
-                        put("BOLD_ITALIC")
-                    }))
-                    put("script", JSONObject().put("type", "STRING").put("enum", JSONArray().apply {
-                        put("LATIN")
-                        put("BENGALI")
-                        put("DEVANAGARI")
-                        put("MIXED")
-                        put("NUMERIC")
-                    }))
-                    put("sizeEstimatePt", JSONObject().put("type", "NUMBER"))
-                    put("weightNumeric", JSONObject().put("type", "INTEGER"))
-                    put("confidencePercent", JSONObject().put("type", "INTEGER"))
-                    put("isMonospace", JSONObject().put("type", "BOOLEAN"))
-                    put("estimatedStrokePx", JSONObject().put("type", "NUMBER"))
-                    put("charSpacingEm", JSONObject().put("type", "NUMBER"))
-                    put("lineHeightMult", JSONObject().put("type", "NUMBER"))
-                    put("rationale", JSONObject().put("type", "STRING"))
-                    put("bengaliNotes", JSONObject().put("type", "STRING"))
-                    put("alternatives", JSONObject().put("type", "ARRAY").put("items", JSONObject().apply {
-                        put("type", "OBJECT")
-                        put("properties", JSONObject().apply {
-                            put("fontId", JSONObject().put("type", "STRING"))
-                            put("similarityPercent", JSONObject().put("type", "INTEGER"))
-                            put("reason", JSONObject().put("type", "STRING"))
-                        })
-                        put("required", JSONArray().apply {
-                            put("fontId"); put("similarityPercent"); put("reason")
-                        })
-                    }))
-                })
-                put("required", JSONArray().apply {
-                    put("detectedFontName")
-                    put("matchedLocalFontId")
-                    put("tier")
-                    put("style")
-                    put("script")
-                    put("sizeEstimatePt")
-                    put("weightNumeric")
-                    put("confidencePercent")
-                    put("isMonospace")
-                    put("rationale")
-                    put("alternatives")
-                })
+            val fontsArray = JSONArray().apply {
+                availableFonts.take(60).forEach { f ->
+                    put(
+                        JSONObject().apply {
+                            put("id", f.id)
+                            put("displayName", f.displayName)
+                            put("category", f.category.label)
+                            put("isMonospace", f.isMonospace)
+                            put("isCustom", f.isCustom)
+                            put("supportedScripts", JSONArray(f.supportedScripts.map { it.name }))
+                        }
+                    )
+                }
             }
 
             val payload = JSONObject().apply {
-                put("contents", JSONArray().put(
-                    JSONObject().put("parts", JSONArray().apply {
-                        put(JSONObject().put("text", promptText))
-                        put(JSONObject().put("inline_data", JSONObject().apply {
-                            put("mime_type", "image/jpeg")
-                            put("data", base64Jpeg)
-                        }))
-                    })
-                ))
-                put("generationConfig", JSONObject().apply {
-                    put("temperature", 0.1)
-                    put("responseMimeType", "application/json")
-                    put("responseSchema", responseSchema)
-                })
+                put("mimeType", "image/jpeg")
+                put("imageBase64", base64Jpeg)
+                put("regionLabel", region.sectionLabel.take(80))
+                put("textHint", region.currentText.ifBlank { region.originalText }.take(240))
+                put("sampledInkHex", region.matchReport.sampledInkHex)
+                put("sampledBgHex", region.matchReport.sampledBgHex)
+                put("estimatedStrokePx", region.matchReport.estimatedStrokePx.toDouble())
+                put("currentFontId", region.selectedFontId)
+                put("currentStyle", region.editedStyle.name)
+                put("currentScript", region.scriptType.name)
+                put("currentSizePt", region.matchReport.sizeEstimatePt.toDouble())
+                put("currentCharSpacingEm", region.matchReport.charSpacingEm.toDouble())
+                put("currentLineHeightMult", region.matchReport.lineHeightMult.toDouble())
+                put("currentIsMonospace", region.matchReport.isMonospaceDetected)
+                put("embeddedPdfFonts", embeddedArray)
+                put("availableFonts", fontsArray)
             }
 
             val request = Request.Builder()
-                .url(ENDPOINT)
-                .addHeader("x-goog-api-key", apiKey.trim())
+                .url("$safeBaseUrl$ANALYSIS_PATH")
+                .addHeader("Authorization", "Bearer $token")
                 .addHeader("Content-Type", "application/json")
                 .post(payload.toString().toRequestBody("application/json".toMediaType()))
                 .build()
@@ -199,36 +210,34 @@ object GeminiMultimodalFontAnalyzer {
             client.newCall(request).execute().use { response ->
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    val errDetail = try {
-                        JSONObject(body).optJSONObject("error")?.optString("message").orEmpty()
-                    } catch (_: Exception) { "" }
-                    val cleanReason = errDetail.ifBlank { "HTTP ${response.code}" }
-                    return@withContext GeminiFontResult.Unavailable(
-                        "AI service unavailable ($cleanReason)."
+                    val serverErr = try {
+                        JSONObject(body).optString("error").orEmpty()
+                    } catch (_: Exception) {
+                        ""
+                    }
+                    val safeReason = redactSensitive(
+                        when {
+                            response.code == 401 -> "Authentication required — session token rejected."
+                            response.code == 429 -> serverErr.ifBlank { "Rate limit reached — please wait and retry." }
+                            serverErr.isNotBlank() -> serverErr
+                            else -> "HTTP ${response.code}"
+                        },
+                        token
                     )
+                    return@withContext GeminiFontResult.Unavailable("AI service unavailable: $safeReason")
                 }
 
                 val root = JSONObject(body)
-                val text = root.optJSONArray("candidates")
-                    ?.optJSONObject(0)
-                    ?.optJSONObject("content")
-                    ?.optJSONArray("parts")
-                    ?.optJSONObject(0)
-                    ?.optString("text")
-                    .orEmpty()
-
-                if (text.isBlank()) {
-                    return@withContext GeminiFontResult.Unavailable(
-                        "AI service unavailable: Gemini returned an empty response."
+                val parsed = root.optJSONObject("analysis")
+                    ?: return@withContext GeminiFontResult.Unavailable(
+                        "AI service unavailable: proxy returned an unexpected response."
                     )
-                }
 
-                val parsed = JSONObject(text)
                 val fontIds = availableFonts.map { it.id }.toSet()
                 val rawMatchedId = parsed.optString("matchedLocalFontId")
                 val safeMatchedId = if (rawMatchedId in fontIds) rawMatchedId else region.selectedFontId
 
-                // Enforce strict honesty rule: never allow VERIFIED_ORIGINAL on raster images without embedded PDF font
+                // Client-side defense in depth: never allow VERIFIED_ORIGINAL without embedded PDF stream
                 val rawTier = parsed.optString("tier")
                 val hasPdfVerification = embeddedPdfFonts.any { it.isEmbeddedStream }
                 val safeTier = when {
@@ -265,11 +274,14 @@ object GeminiMultimodalFontAnalyzer {
                     }
                 }
 
-                val maxConfidence = if (safeTier == MatchTier.VERIFIED_ORIGINAL) 99 else if (safeTier == MatchTier.PROBABLE_MATCH) 92 else 74
+                val maxConfidence = when (safeTier) {
+                    MatchTier.VERIFIED_ORIGINAL -> 99
+                    MatchTier.PROBABLE_MATCH -> 92
+                    MatchTier.CLOSEST_SUBSTITUTE -> 74
+                }
 
                 GeminiFontResult.Success(
-                    detectedFontName = parsed.optString("detectedFontName")
-                        .ifBlank { "Visual Font Estimate" },
+                    detectedFontName = parsed.optString("detectedFontName").ifBlank { "Visual Font Estimate" },
                     matchedLocalFontId = safeMatchedId,
                     tier = safeTier,
                     styleVariant = safeStyle,
@@ -286,17 +298,16 @@ object GeminiMultimodalFontAnalyzer {
                     lineHeightMult = parsed.optDouble("lineHeightMult", region.matchReport.lineHeightMult.toDouble())
                         .toFloat().coerceIn(0.9f, 2.2f),
                     rationale = parsed.optString("rationale").ifBlank {
-                        "Classified from cropped region pixels by Gemini multimodal analysis."
+                        "Classified from cropped region pixels via secure server-side Gemini proxy."
                     },
                     scriptDetected = safeScript,
-                    bengaliNotes = parsed.optString("bengaliNotes").takeIf { it.isNotBlank() },
+                    bengaliNotes = parsed.optString("bengaliNotes").takeIf { it.isNotBlank() && it != "null" },
                     alternatives = altList
                 )
             }
         } catch (e: Exception) {
-            GeminiFontResult.Unavailable(
-                "AI service unavailable: ${e.localizedMessage ?: "Network or parsing error"}."
-            )
+            val safeError = redactSensitive(e.localizedMessage ?: "Network or parsing error", token)
+            GeminiFontResult.Unavailable("AI service unavailable: $safeError")
         }
     }
 

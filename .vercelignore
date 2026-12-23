@@ -1,0 +1,25 @@
+# Exclude Android project files, builds, and keystores from Vercel serverless deploys
+.android-preview/
+.build-outputs/
+.gradle/
+.kotlin/
+.idea/
+app/
+build/
+gradle/
+gradlew
+gradlew.bat
+settings.gradle.kts
+build.gradle.kts
+gradle.properties
+metadata.json
+debug.keystore
+debug.keystore.base64
+*.apk
+*.aab
+*.jks
+*.keystore
+.env
+.env.*
+proxy/.env
+proxy/.env.*
